@@ -81,7 +81,7 @@ func AvatarProxyHandler(c *fiber.Ctx) error {
 
 	baseURL := os.Getenv("AVATAR_API_URL")
 	if baseURL == "" {
-		baseURL = "http://172.16.45.91/api/avatar"
+		baseURL = "https://api-gadmin.unpak.ac.id/api/avatar"
 	}
 
 	reqURL, err := url.Parse(baseURL)
@@ -112,7 +112,6 @@ func AvatarProxyHandler(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).SendString("Failed to build avatar request")
 	}
-	req.Header.Set("Host", "api.id.unpak.ac.id")
 
 	resp, err := client.Do(req)
 	if err != nil {
