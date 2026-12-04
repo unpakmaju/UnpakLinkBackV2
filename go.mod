@@ -1,8 +1,10 @@
 module UnpakSiamida
 
-go 1.25.4
+go 1.26.0
 
 require github.com/gofiber/websocket/v2 v2.2.1
+
+require golang.org/x/crypto/x509roots/fallback v0.0.0-20261202032733-168022f7de66 // indirect
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
