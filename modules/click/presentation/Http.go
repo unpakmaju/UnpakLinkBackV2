@@ -44,7 +44,9 @@ func GetAllClicksHandlerfunc(c *fiber.Ctx) error {
 	var filters []commondomain.SearchFilter
 
 	if filtersRaw != "" {
-		parts := strings.Split(filtersRaw, ";")
+		parts := strings.FieldsFunc(filtersRaw, func(r rune) bool {
+			return r == ';' || r == ','
+		})
 		for _, p := range parts {
 			tokens := strings.SplitN(p, ":", 3)
 			if len(tokens) != 3 {
