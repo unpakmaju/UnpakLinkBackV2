@@ -150,7 +150,8 @@ func TestMoveStatus_Success(t *testing.T) {
 	// Move Active (kembali aktif)
 	actRes := domain.MoveActive(prev, prev.UUID, "admin")
 	require.True(t, actRes.IsSuccess)
-	assert.Nil(t, actRes.Value.Status)
+	require.NotNil(t, actRes.Value.Status)
+	assert.Equal(t, "active", *actRes.Value.Status)
 }
 
 // ====================
