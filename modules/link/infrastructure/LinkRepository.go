@@ -5,20 +5,37 @@ import (
 	commoninfra "UnpakSiamida/common/infrastructure"
 	domainLink "UnpakSiamida/modules/link/domain"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
 type LinkRepository struct {
 	db  *gorm.DB
 	uow *commoninfra.UnitOfWork
+	rdb *redis.Client
 }
 
-func NewLinkRepository(db *gorm.DB) domainLink.ILinkRepository {
-	return &LinkRepository{db: db, uow: commoninfra.NewUnitOfWork(db)}
+func NewLinkRepository(db *gorm.DB, rdb *redis.Client) domainLink.ILinkRepository {
+	return &LinkRepository{db: db, uow: commoninfra.NewUnitOfWork(db), rdb: rdb}
+}
+
+func cacheKey(short string) string {
+	return "unpaklink:short:" + short
+}
+
+func (r *LinkRepository) invalidateShortCache(ctx context.Context, short string) {
+	if r.rdb == nil || short == "" {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	_ = r.rdb.Del(cacheCtx, cacheKey(short)).Err()
 }
 
 func (r *LinkRepository) CountLink(ctx context.Context, link string, creator string) uint {
@@ -45,7 +62,6 @@ func (r *LinkRepository) GetByUuid(ctx context.Context, uid uuid.UUID) (*domainL
 	var Link domainLink.Link
 
 	err := r.db.WithContext(ctx).
-		Debug().
 		Where("uuid = ?", uid).
 		First(&Link).Error
 
@@ -71,7 +87,6 @@ func (r *LinkRepository) GetDefaultByUuid(
 	var rowData domainLink.LinkDefault
 
 	err := r.db.WithContext(ctx).
-		Debug().
 		Table("links").
 		Select("id, uuid, nama").
 		Where("uuid = ?", id).
@@ -95,10 +110,21 @@ func (r *LinkRepository) GetDefaultByShort(
 	short string,
 ) (*domainLink.LinkDefault, error) {
 
+	if r.rdb != nil && short != "" {
+		cacheCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		val, err := r.rdb.Get(cacheCtx, cacheKey(short)).Result()
+		cancel()
+		if err == nil && val != "" {
+			var cached domainLink.LinkDefault
+			if err := json.Unmarshal([]byte(val), &cached); err == nil {
+				return &cached, nil
+			}
+		}
+	}
+
 	var rowData domainLink.LinkDefault
 
 	err := r.db.WithContext(ctx).
-		Debug().
 		Table("links").
 		Where("short_url = ?", short).
 		Take(&rowData).Error // Take otomatis LIMIT 1
@@ -108,6 +134,14 @@ func (r *LinkRepository) GetDefaultByShort(
 			return nil, gorm.ErrRecordNotFound
 		}
 		return nil, err
+	}
+
+	if r.rdb != nil && short != "" {
+		if payload, err := json.Marshal(&rowData); err == nil {
+			cacheCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			_ = r.rdb.Set(cacheCtx, cacheKey(short), payload, 5*time.Minute).Err()
+			cancel()
+		}
 	}
 
 	return &rowData, nil
@@ -240,24 +274,43 @@ func (r *LinkRepository) GetAll(
 // CREATE
 // ------------------------
 func (r *LinkRepository) Create(ctx context.Context, link *domainLink.Link) error {
-	return r.db.WithContext(ctx).Create(link).Error
+	if err := r.db.WithContext(ctx).Create(link).Error; err != nil {
+		return err
+	}
+	r.invalidateShortCache(ctx, link.ShortUrl)
+	return nil
 }
 
 // ------------------------
 // UPDATE
 // ------------------------
 func (r *LinkRepository) Update(ctx context.Context, link *domainLink.Link) error {
-	return r.db.WithContext(ctx).Save(link).Error
+	var old struct{ ShortUrl string }
+	_ = r.db.WithContext(ctx).Table("links").Select("short_url").Where("uuid = ?", link.UUID).Take(&old).Error
+	if err := r.db.WithContext(ctx).Save(link).Error; err != nil {
+		return err
+	}
+	if old.ShortUrl != "" && old.ShortUrl != link.ShortUrl {
+		r.invalidateShortCache(ctx, old.ShortUrl)
+	}
+	r.invalidateShortCache(ctx, link.ShortUrl)
+	return nil
 }
 
 // ------------------------
 // DELETE (by UUID)
 // ------------------------
 func (r *LinkRepository) Delete(ctx context.Context, uid uuid.UUID) error {
-	return r.db.WithContext(ctx).
+	var old struct{ ShortUrl string }
+	_ = r.db.WithContext(ctx).Table("links").Select("short_url").Where("uuid = ?", uid).Take(&old).Error
+	if err := r.db.WithContext(ctx).
 		Where("uuid = ?", uid).
 		Unscoped().
-		Delete(&domainLink.Link{}).Error
+		Delete(&domainLink.Link{}).Error; err != nil {
+		return err
+	}
+	r.invalidateShortCache(ctx, old.ShortUrl)
+	return nil
 }
 
 func (r *LinkRepository) SetupUuid(ctx context.Context) error {
@@ -265,7 +318,6 @@ func (r *LinkRepository) SetupUuid(ctx context.Context) error {
 
 	var ids []uint
 	if err := r.db.WithContext(ctx).
-		Debug().
 		Model(&domainLink.Link{}).
 		Where("uuid IS NULL OR uuid = ''").
 		Pluck("id", &ids).Error; err != nil {
@@ -319,6 +371,7 @@ func (r *LinkRepository) WithTx(
 		txRepo := &LinkRepository{
 			db:  tx,
 			uow: commoninfra.NewUnitOfWork(tx),
+			rdb: r.rdb,
 		}
 		return fn(txRepo)
 	})

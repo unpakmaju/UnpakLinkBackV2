@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/joho/godotenv"
 	"github.com/mehdihadeli/go-mediatr"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/gofiber/fiber/v2/middleware/helmet"
 	"gorm.io/driver/mysql"
@@ -136,6 +137,27 @@ func main() {
 
 	var db *gorm.DB
 	var dbSimak *gorm.DB
+	var rdb *redis.Client
+
+	appMode := strings.ToLower(strings.TrimSpace(os.Getenv("APP_MODE")))
+	if appMode == "" {
+		appMode = "all"
+	}
+
+	if redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR")); redisAddr != "" {
+		rdb = redis.NewClient(&redis.Options{
+			Addr:     redisAddr,
+			Password: os.Getenv("REDIS_PASSWORD"),
+			DB:       0,
+		})
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := rdb.Ping(pingCtx).Err(); err != nil {
+			log.Printf("Redis ping warning (%s): %v", redisAddr, err)
+		} else {
+			log.Printf("Redis connected (%s)", redisAddr)
+		}
+		pingCancel()
+	}
 
 	DB_SOURCE := os.Getenv("DB_SOURCE")
 	DB_SIMAK := os.Getenv("DB_SIMAK")
@@ -164,7 +186,7 @@ func main() {
 	})
 
 	mustStart("Link Module", func() error {
-		return linkInfrastructure.RegisterModuleLink(db)
+		return linkInfrastructure.RegisterModuleLink(db, rdb)
 	})
 
 	mustStart("Click Module", func() error {
@@ -206,12 +228,40 @@ func main() {
 	}
 
 	crontabProcessor := &linkInfrastructure.CrontabProcessor{
-		DB: db,
+		DB:    db,
+		Redis: rdb,
+	}
+
+	app.Get("/healthz", func(c *fiber.Ctx) error {
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{
+			"status": "ok",
+			"mode":   appMode,
+			"redis":  rdb != nil,
+		})
+	})
+
+	if appMode == "worker" {
+		healthApp := fiber.New(fiber.Config{DisableStartupMessage: true})
+		healthApp.Get("/healthz", func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusOK).JSON(fiber.Map{
+				"status": "ok",
+				"mode":   "worker",
+				"redis":  rdb != nil,
+			})
+		})
+		go commoninfra.StartOutboxWorker(ctx, outboxProcessor)
+		go linkInfrastructure.StartCrontabWorker(ctx, crontabProcessor)
+		log.Println("Starting UnpakLink in WORKER mode (Outbox + Crontab)")
+		healthApp.Listen(":3000")
+		return
 	}
 
 	if os.Getenv("APP_DEBUG") == "true" { app.Get("/swagger/*", swagger.HandlerDefault) }
-	go commoninfra.StartOutboxWorker(ctx, outboxProcessor)
-	go linkInfrastructure.StartCrontabWorker(ctx, crontabProcessor)
+	if appMode != "api" {
+		go commoninfra.StartOutboxWorker(ctx, outboxProcessor)
+		go linkInfrastructure.StartCrontabWorker(ctx, crontabProcessor)
+	}
+	log.Printf("Starting UnpakLink in %s mode on :3000", strings.ToUpper(appMode))
 	app.Listen(":3000")
 }
 

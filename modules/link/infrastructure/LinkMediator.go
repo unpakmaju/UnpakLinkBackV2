@@ -20,14 +20,15 @@ import (
 	eventLink "UnpakSiamida/modules/link/event"
 
 	"github.com/mehdihadeli/go-mediatr"
+	"github.com/redis/go-redis/v9"
 
 	// "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	// "fmt"
 )
 
-func RegisterModuleLink(db *gorm.DB) error {
-	repoLink := NewLinkRepository(db)
+func RegisterModuleLink(db *gorm.DB, rdb *redis.Client) error {
+	repoLink := NewLinkRepository(db, rdb)
 
 	// Register request handler
 	mediatr.RegisterRequestHandler[

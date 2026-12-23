@@ -19,7 +19,7 @@ func (p *OutboxProcessor) Process(ctx context.Context) error {
 	var messages []OutboxMessage
 
 	if err := p.DB.
-		Where("processed_at IS NULL OR replay = 1").
+		Where("(processed_at IS NULL AND (error IS NULL OR error = '')) OR replay = 1").
 		Limit(10).
 		Find(&messages).Error; err != nil {
 		return err
@@ -27,7 +27,12 @@ func (p *OutboxProcessor) Process(ctx context.Context) error {
 
 	for _, msg := range messages {
 		if err := p.processMessage(ctx, &msg); err != nil {
-			p.DB.Model(&msg).Update("replay", 0).Update("error", err.Error())
+			now := time.Now().UTC()
+			p.DB.Model(&msg).Updates(map[string]any{
+				"replay":       0,
+				"error":        err.Error(),
+				"processed_at": &now,
+			})
 		}
 	}
 
